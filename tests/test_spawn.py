@@ -1,3 +1,8 @@
+import os
+import subprocess
+from pathlib import Path
+from unittest import mock
+
 import pytest
 from libcloud.common.exceptions import BaseHTTPError
 from libcloud.common.google import GoogleBaseError
@@ -9,9 +14,11 @@ from cf_remote.spawn import (
     _get_image_criteria,
     _update_config,
     destroy_vms,
+    spawn_vm_in_vagrant,
     CloudVM,
+    Providers,
 )
-from cf_remote.utils import read_json, write_json
+from cf_remote.utils import CFRUserError, read_json, write_json
 
 
 def test_get_image_criteria():
@@ -279,3 +286,120 @@ def test_get_by_uuid_empty_list_no_driver_returns_none():
 
 def test_get_by_name_empty_list_no_driver_returns_none():
     assert CloudVM.get_by_name("my-vm", nodes=[]) is None
+
+
+VAGRANT_SSH_CONFIG = """Host my-vm-1
+  HostName 127.0.0.1
+  User vagrant
+  Port 2222
+"""
+
+
+@pytest.fixture
+def vagrant_dir(state_paths, tmp_path, monkeypatch):
+    """Keep everything written by spawn_vm_in_vagrant("My_VM", ...) in tmp_path"""
+    monkeypatch.setenv("CF_REMOTE_DIR", str(tmp_path / "cfengine"))
+    return tmp_path / "cfengine" / "cf-remote" / "vagrant" / "my-vm"
+
+
+def mock_vagrant(monkeypatch, up_returncode, up_stderr=b""):
+    """Replace subprocess in spawn.py with a mock which fakes the vagrant commands"""
+
+    def fake_run(command_args, env=None, stdout=None, stderr=None):
+        if command_args == ["vagrant", "up"]:
+            return subprocess.CompletedProcess(
+                command_args, up_returncode, stderr=up_stderr
+            )
+        if command_args == ["vagrant", "ssh-config"]:
+            assert stdout is not None
+            stdout.write(VAGRANT_SSH_CONFIG)
+            return subprocess.CompletedProcess(command_args, 0)
+        raise AssertionError("Unexpected command: {}".format(command_args))
+
+    mock_subprocess = mock.Mock(PIPE=subprocess.PIPE)
+    mock_subprocess.run.side_effect = fake_run
+    monkeypatch.setattr(spawn, "subprocess", mock_subprocess)
+    return mock_subprocess
+
+
+def test_spawn_vm_in_vagrant(vagrant_dir, tmp_path, monkeypatch):
+    mock_subprocess = mock_vagrant(monkeypatch, up_returncode=0)
+    provision_script = tmp_path / "provision.sh"
+    provision_script.write_text("echo hello\n")
+
+    vms = spawn_vm_in_vagrant(
+        "My_VM",
+        "ubuntu/jammy64",
+        2,
+        "hub",
+        cpus=4,
+        memory=2048,
+        sync_folder="/some/folder",
+        provision_script=str(provision_script),
+    )
+
+    # Commands, in order, both pointed at the directory of this VM
+    expected_env = {**os.environ, "VAGRANT_CWD": str(vagrant_dir)}
+    assert mock_subprocess.run.call_args_list == [
+        mock.call(["vagrant", "up"], env=expected_env, stderr=subprocess.PIPE),
+        mock.call(["vagrant", "ssh-config"], env=expected_env, stdout=mock.ANY),
+    ]
+
+    # Files
+    package_dir = Path(spawn.__file__).parent
+    assert (vagrant_dir / "Vagrantfile").read_text() == (
+        package_dir / "Vagrantfile"
+    ).read_text()
+    assert (vagrant_dir / "bootstrap.sh").read_text() == "echo hello\n"
+    assert (vagrant_dir / "vagrant-ssh-config").read_text() == VAGRANT_SSH_CONFIG
+    assert read_json(str(vagrant_dir / "config.json")) == {
+        "box": "ubuntu/jammy64",
+        "count": 2,
+        "memory": 2048,
+        "cpus": 4,
+        "next_ip": "192.168.56.10",
+        "provision": str(vagrant_dir / "bootstrap.sh"),
+        "name": "my-vm",
+        "sync_folder": "/some/folder",
+        "default_provision": str(package_dir / "default_provision.sh"),
+    }
+
+    # Returned VMs
+    assert [vm.name for vm in vms] == ["my-vm-1", "my-vm-2"]
+    assert vms[0].public_ips == ["192.168.56.10"]
+    for vm in vms:
+        assert vm.provider == Providers.VAGRANT
+        assert vm.user == "vagrant"
+        assert vm.vmdir == str(vagrant_dir)
+        assert vm.platform == "ubuntu/jammy64"
+        assert vm.role == "hub"
+        assert vm.size == 2048
+        assert vm.cpus == 4
+        assert vm.sync_folder == "/some/folder"
+
+
+def test_spawn_vm_in_vagrant_up_fails(vagrant_dir, monkeypatch):
+    mock_subprocess = mock_vagrant(
+        monkeypatch, up_returncode=3, up_stderr=b"no provider found"
+    )
+    mock_log = mock.Mock()
+    monkeypatch.setattr(spawn, "log", mock_log)
+
+    with pytest.raises(CFRUserError, match="vagrant exited with error code 3"):
+        spawn_vm_in_vagrant("My_VM", "ubuntu/jammy64", 1, "client")
+
+    # 'vagrant ssh-config' must not be attempted after a failed 'vagrant up'
+    mock_subprocess.run.assert_called_once_with(
+        ["vagrant", "up"],
+        env={**os.environ, "VAGRANT_CWD": str(vagrant_dir)},
+        stderr=subprocess.PIPE,
+    )
+    assert not (vagrant_dir / "vagrant-ssh-config").exists()
+    mock_log.error.assert_called_once_with("no provider found")
+
+    # Optional arguments were left out, so defaults are used
+    assert (vagrant_dir / "bootstrap.sh").read_text() == ""
+    config = read_json(str(vagrant_dir / "config.json"))
+    assert config["cpus"] == 1
+    assert config["memory"] == 1024
+    assert config["sync_folder"] is None

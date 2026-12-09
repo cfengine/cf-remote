@@ -319,7 +319,7 @@ def get_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--version",
         "-V",
-        help="Print or specify version",
+        help="Print or specify version (a release, e.g. 3.27.0, or a Jenkins pipeline on buildcache, e.g. jenkins-pr-pipeline-15269)",
         nargs="?",
         type=str,
         const=True,

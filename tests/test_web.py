@@ -1,3 +1,4 @@
+import hashlib
 import os
 import urllib.error
 from email.message import Message
@@ -7,7 +8,10 @@ from unittest.mock import patch
 import pytest
 
 from cf_remote.web import (
+    EQUIVALENT_CHECKSUMS,
     get_json,
+    has_downloaded_package,
+    is_equivalent_checksum,
     is_transient_error,
     json_cache_path,
     urlopen_retry,
@@ -161,3 +165,49 @@ def test_get_json_without_cache_raises(cache_dir: Path) -> None:
             pass
 
     assert not os.path.exists(json_cache_path(ENTERPRISE_URL))
+
+
+MASTERFILES = "cfengine-masterfiles-3.27.3-1.pkg.tar.gz"
+
+
+def test_equivalent_checksums_are_pairs() -> None:
+    for checksums in EQUIVALENT_CHECKSUMS.values():
+        assert len(checksums) == 2
+
+
+def test_is_equivalent_checksum() -> None:
+    content = b"community build"
+    digest = hashlib.sha256(content).hexdigest()
+    enterprise = "20e1cecfe1a7e879af0fa6153c51ef22e4752584b04514d0360778ee2a6904c8"
+    known = {digest, enterprise}
+
+    with patch.dict(EQUIVALENT_CHECKSUMS, {MASTERFILES: known}):
+        assert is_equivalent_checksum(MASTERFILES, enterprise, content)
+        # Only the files the checksums are listed for
+        assert not is_equivalent_checksum("other.tar.gz", enterprise, content)
+        # Both the expected checksum and the content must be listed
+        assert not is_equivalent_checksum(MASTERFILES, "0" * 64, content)
+        assert not is_equivalent_checksum(MASTERFILES, enterprise, b"tampered")
+
+
+def test_has_downloaded_package_accepts_equivalent(tmp_path: Path) -> None:
+    content = b"community build"
+    digest = hashlib.sha256(content).hexdigest()
+    enterprise = "20e1cecfe1a7e879af0fa6153c51ef22e4752584b04514d0360778ee2a6904c8"
+    path = tmp_path / MASTERFILES
+    path.write_bytes(content)
+
+    with patch.dict(EQUIVALENT_CHECKSUMS, {MASTERFILES: {digest, enterprise}}):
+        with patch("cf_remote.web.log.warning") as warning:
+            assert has_downloaded_package(str(path), MASTERFILES, enterprise, False)
+    assert warning.call_count == 0
+
+
+def test_has_downloaded_package_rejects_mismatch(tmp_path: Path) -> None:
+    path = tmp_path / MASTERFILES
+    path.write_bytes(b"tampered")
+    enterprise = "20e1cecfe1a7e879af0fa6153c51ef22e4752584b04514d0360778ee2a6904c8"
+
+    with patch("cf_remote.web.log.warning") as warning:
+        assert not has_downloaded_package(str(path), MASTERFILES, enterprise, False)
+    assert warning.call_count == 1

@@ -7,10 +7,14 @@ import re
 import json
 import getpass
 import tempfile
-import fcntl
 from collections import OrderedDict
 from cf_remote import log
 from datetime import datetime
+
+try:
+    import fcntl
+except ImportError:  # Windows: no flock(), files are used unlocked there
+    fcntl = None
 
 
 class CFRExitError(Exception):
@@ -226,6 +230,16 @@ def strip_user(host):
     return host
 
 
+def lock_file(fd, exclusive=False):
+    if fcntl:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+
+
+def unlock_file(fd):
+    if fcntl:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
 def whoami():
     return getpass.getuser()
 
@@ -254,9 +268,9 @@ def copy_file(input_path, output_path):
     with open(input_path, "r") as input_file:
         input_fd = input_file.fileno()
 
-        fcntl.flock(input_fd, fcntl.LOCK_SH)
+        lock_file(input_fd)
         shutil.copy(input_path, tmp_path)
-        fcntl.flock(input_fd, fcntl.LOCK_UN)
+        unlock_file(input_fd)
 
     # rename tmp to tmp.mole
 
@@ -280,9 +294,9 @@ def copy_file(input_path, output_path):
         with open(output_path, "a") as output_file:
             output_fd = output_file.fileno()
 
-            fcntl.flock(output_fd, fcntl.LOCK_EX)
+            lock_file(output_fd, exclusive=True)
             os.rename(my_mole, output_path)
-            fcntl.flock(output_fd, fcntl.LOCK_UN)
+            unlock_file(output_fd)
     except OSError:
         pass
 

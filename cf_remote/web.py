@@ -1,5 +1,4 @@
 import os
-import fcntl
 import hashlib
 import re
 import time
@@ -14,6 +13,8 @@ from cf_remote.utils import (
     read_json,
     write_json,
     mkdir,
+    lock_file,
+    unlock_file,
 )
 from cf_remote import log
 from cf_remote.paths import cf_remote_dir, cf_remote_packages_dir
@@ -182,7 +183,7 @@ def has_downloaded_package(path, filename, checksum, insecure):
     with open(path, "ab+") as f:
         # Get an exclusive lock. If the file size is != 0 then it's already
         # downloaded, otherwise we download.
-        fcntl.flock(f.fileno(), fcntl.LOCK_SH)
+        lock_file(f.fileno())
         st = os.stat(path)
         if st.st_size != 0:
             print("Package '{}' already downloaded".format(path))
@@ -196,7 +197,7 @@ def has_downloaded_package(path, filename, checksum, insecure):
                             filename, checksum
                         )
                     )
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                    unlock_file(f.fileno())
                     return True
                 log.warning(
                     "Downloaded file '{}' does not match expected checksum '{}'. ".format(
@@ -205,13 +206,13 @@ def has_downloaded_package(path, filename, checksum, insecure):
                 )
                 if insecure:
                     log.warning("Continuing due to insecure flag")
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                    unlock_file(f.fileno())
                     return True
             else:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                unlock_file(f.fileno())
                 return True
 
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        unlock_file(f.fileno())
     return False
 
 
@@ -264,8 +265,8 @@ def download_package(url, path=None, checksum=None, insecure=False):
     with open(path, "a") as f:
         fd = f.fileno()
 
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        lock_file(fd, exclusive=True)
         os.rename(tmp, path)
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        unlock_file(fd)
 
     return path

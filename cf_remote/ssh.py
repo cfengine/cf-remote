@@ -1,5 +1,4 @@
 import os
-import pwd
 import shlex
 import shutil
 import signal
@@ -181,6 +180,8 @@ class LocalConnection:
     ssh_host = "localhost"
 
     def __init__(self, switch_user=None):
+        import pwd  # POSIX only, Windows has no local connections
+
         self.ssh_user = pwd.getpwuid(os.getuid()).pw_name
         self.switch_user = switch_user or SwitchUser()
         self.needs_sudo = self.run("echo $UID", hide=True).stdout.strip() != "0"

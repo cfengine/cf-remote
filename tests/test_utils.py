@@ -1,6 +1,9 @@
 import os
 import shutil
 import multiprocessing
+import subprocess
+import sys
+from cf_remote import utils
 from cf_remote.utils import has_unescaped_character, parse_envfile, copy_file
 
 
@@ -94,3 +97,23 @@ def test_copy_file():
 
     shutil.rmtree(src_dir)
     shutil.rmtree(dest_dir)
+
+
+def test_imports_without_posix_only_modules():
+    # Windows has neither, a None entry makes their import fail the same way
+    code = (
+        "import sys; sys.modules['fcntl'] = sys.modules['pwd'] = None;"
+        "import cf_remote.main, cf_remote.commands, cf_remote.web, cf_remote.ssh"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_copy_file_without_file_locks(tmp_path, monkeypatch):
+    monkeypatch.setattr(utils, "fcntl", None)
+    src = tmp_path / "src.txt"
+    src.write_text("unlocked")
+    dest = tmp_path / "dest.txt"
+
+    copy_file(str(src), str(dest))
+
+    assert dest.read_text() == "unlocked"

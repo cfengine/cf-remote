@@ -94,7 +94,11 @@ def _get_put_method_args(method, host, src, dst):
         if host.port != _DEFAULT_SSH_PORT:
             port_args += ["-P", str(host.port)]
         return (
-            ["scp", "-r"] + DEFAULT_SSH_ARGS + port_args + [src, host.login + ":" + dst]
+            ["scp", "-r"]
+            + DEFAULT_SSH_ARGS
+            + port_args
+            + host.extra_ssh_args
+            + [src, host.login + ":" + dst]
         )
     elif method == PutMethod.RSYNC:
         if host.port != _DEFAULT_SSH_PORT:

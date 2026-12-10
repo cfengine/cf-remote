@@ -230,3 +230,44 @@ def test_switch_user_hint_reports_password_that_was_never_sent():
 def test_switch_user_hint_ignores_unrelated_failures():
     result = _failure("dpkg: error processing archive")
     assert ssh._switch_user_hint(FakeConnection(), result) is None
+
+
+def test_copying_uses_the_ssh_key(monkeypatch):
+    hosts = []
+
+    def put(put_hosts, src, dst=None, echo=True):
+        hosts.extend(put_hosts)
+        return {put_hosts[0]: [ExecutionResult("put", 0, "", "")]}
+
+    monkeypatch.setattr(ssh.aramid, "put", put)
+    connection = object.__new__(ssh.Connection)  # without connecting
+    connection._ssh_control_master = None
+    connection.ssh_host, connection.ssh_user, connection.ssh_port = "hub", "user", 22
+    connection._connect_kwargs = {"key_filename": "/keys/hub"}
+
+    assert connection.put("/tmp/masterfiles.tgz", hide=True) == 0
+    assert hosts[0].extra_ssh_args == ["-i", "/keys/hub"]
+
+
+def test_control_master_uses_the_ssh_key(monkeypatch):
+    started = []
+
+    class Master:
+        def __init__(self, args, **kwargs):
+            started.append(args)
+
+        def poll(self):
+            return 0  # exited, so commands run without it
+
+    def execute(hosts, command, **kwargs):
+        return {hosts[0]: [ExecutionResult(command, 0, "1000\n", "")]}
+
+    monkeypatch.setattr(ssh, "_check_reachable", lambda host, port: None)
+    monkeypatch.setattr(ssh.subprocess, "Popen", Master)
+    monkeypatch.setattr(ssh.aramid, "execute", execute)
+
+    ssh.Connection("hub", "user", connect_kwargs={"key_filename": "/keys/hub"})
+
+    args = started[0]
+    assert args[args.index("-i") + 1] == "/keys/hub"
+    assert args[-1] == "user@hub"  # after it, -i would be the remote command

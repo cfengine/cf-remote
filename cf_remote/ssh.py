@@ -247,6 +247,7 @@ class Connection:
             "-oControlPath=%s" % self._control_path,
         ]
         control_master_args.extend(aramid.DEFAULT_SSH_ARGS)
+        control_master_args.extend(self._key_args())
         control_master_args.append("%s@%s" % (self.ssh_user, self.ssh_host))
 
         log.debug(

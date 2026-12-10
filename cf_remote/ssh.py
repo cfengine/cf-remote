@@ -269,10 +269,13 @@ class Connection:
         ):
             self._ssh_control_master.send_signal(signal.SIGTERM)
 
-    def run(self, command, hide=False, stdin_input=None):
-        extra_ssh_args = []
+    def _key_args(self):
         if self._connect_kwargs and "key_filename" in self._connect_kwargs:
-            extra_ssh_args.extend(["-i", self._connect_kwargs["key_filename"]])
+            return ["-i", self._connect_kwargs["key_filename"]]
+        return []
+
+    def run(self, command, hide=False, stdin_input=None):
+        extra_ssh_args = self._key_args()
 
         # If the Control Master process is running (poll() returns None), let's
         # reuse its connection.
@@ -291,7 +294,9 @@ class Connection:
 
     def put(self, src, hide=False):
         dst = os.path.basename(src)
-        ahost = aramid.Host(self.ssh_host, self.ssh_user, self.ssh_port)
+        ahost = aramid.Host(
+            self.ssh_host, self.ssh_user, self.ssh_port, self._key_args()
+        )
         results = aramid.put([ahost], src, dst=dst, echo=(not hide))
         return results[ahost][0].retcode
 

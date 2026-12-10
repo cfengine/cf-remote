@@ -58,3 +58,10 @@ def test_output_and_exit_code_come_back_without_input():
 
     assert result.retcode == 3
     assert result.stdout == "hello\n"
+
+
+def test_scp_uses_the_hosts_extra_ssh_args():
+    host = aramid.Host("hub", "user", 2222, ["-i", "key"])
+    args = aramid._get_put_method_args(aramid.PutMethod.SCP, host, "src", "dst")
+    assert args[args.index("-i") + 1] == "key"
+    assert args[-2:] == ["src", "user@hub:dst"]

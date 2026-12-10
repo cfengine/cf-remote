@@ -26,6 +26,7 @@ have.
 from enum import Enum
 from collections import namedtuple
 import subprocess
+import sys
 import time
 from urllib.parse import urlparse
 from cf_remote import log
@@ -42,6 +43,12 @@ DEFAULT_SSH_ARGS = [
     "{}".format(SSH_CONFIG_FPATH),
 ]
 """Default arguments to use with all SSH commands (incl. 'scp' and 'rsync')"""
+
+# Windows would decode remote output in its ANSI code page, where some UTF-8
+# bytes are undefined. Popen's encoding needs Python 3.6, hence Windows only.
+_TEXT_ARGS = (
+    {"encoding": "utf-8", "errors": "replace"} if sys.platform == "win32" else {}
+)
 
 PRINT_OUT_FN = print
 """Function to print commands and outputs from them"""
@@ -131,6 +138,7 @@ def _popen(args, stdin_input=None):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         universal_newlines=True,
+        **_TEXT_ARGS,
     )
 
 
@@ -433,6 +441,7 @@ def execute_commands(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 universal_newlines=True,
+                **_TEXT_ARGS,
             )
             task = _Task(host, proc, command, retries=retries)
             host.tasks.append(task)
@@ -486,6 +495,7 @@ def put(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             universal_newlines=True,
+            **_TEXT_ARGS,
         )
         task = _Task(host, proc, action="{0} -> {1}".format(src, dst))
         host.tasks.append(task)
@@ -525,6 +535,7 @@ def put_to_hosts(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 universal_newlines=True,
+                **_TEXT_ARGS,
             )
             task = _Task(host, proc, action="{0} -> {1}".format(src, dst))
             host.tasks.append(task)

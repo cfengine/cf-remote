@@ -388,6 +388,11 @@ def main() -> int:
 
     The only thing we want to do here is call _main() and handle exceptions (errors).
     """
+    # Redirected, Windows' stdout uses the ANSI code page, which has no emoji.
+    # No reconfigure() before Python 3.7, or without a real stdout (pythonw).
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if sys.platform == "win32" and reconfigure:
+        reconfigure(errors="backslashreplace")
     migrate_config_paths()
 
     if os.getenv("CFBACKTRACE") == "1":

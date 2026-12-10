@@ -271,3 +271,24 @@ def test_control_master_uses_the_ssh_key(monkeypatch):
     args = started[0]
     assert args[args.index("-i") + 1] == "/keys/hub"
     assert args[-1] == "user@hub"  # after it, -i would be the remote command
+
+
+def test_windows_connects_without_a_control_master(monkeypatch):
+    def no_popen(*args, **kwargs):
+        raise AssertionError("started a Control Master")
+
+    ssh_args = []
+
+    def execute(hosts, command, **kwargs):
+        ssh_args.extend(hosts[0].extra_ssh_args)
+        return {hosts[0]: [ExecutionResult(command, 0, "1000\n", "")]}
+
+    monkeypatch.setattr(ssh.sys, "platform", "win32")
+    monkeypatch.setattr(ssh, "_check_reachable", lambda host, port: None)
+    monkeypatch.setattr(ssh.subprocess, "Popen", no_popen)
+    monkeypatch.setattr(ssh.aramid, "execute", execute)
+
+    connection = ssh.Connection("hub", "user")
+
+    assert connection.run("true").retcode == 0
+    assert not any("ControlPath" in arg for arg in ssh_args)

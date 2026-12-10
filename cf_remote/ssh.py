@@ -4,6 +4,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 from typing import Union
 from urllib.parse import urlparse
 
@@ -237,27 +238,31 @@ class Connection:
         log.debug("Checking that '%s:%s' is reachable" % (host, port))
         _check_reachable(host, port)
 
-        # Create an SSH Control Master process (man:ssh_config(5)) so that
-        # commands run on this host can reuse the same SSH connection.
-        self._control_path = os.path.join(paths.cf_remote_dir(), "%C")
-        control_master_args = [
-            "ssh",
-            "-M",
-            "-N",
-            "-p %s" % self.ssh_port,
-            "-oControlPath=%s" % self._control_path,
-        ]
-        control_master_args.extend(aramid.DEFAULT_SSH_ARGS)
-        control_master_args.extend(self._key_args())
-        control_master_args.append("%s@%s" % (self.ssh_user, self.ssh_host))
+        # Windows' OpenSSH can't multiplex: its master exits at once, and
+        # clients given its ControlPath fail with "getsockname failed".
+        if sys.platform != "win32":
+            # Create an SSH Control Master process (man:ssh_config(5)) so that
+            # commands run on this host can reuse the same SSH connection.
+            self._control_path = os.path.join(paths.cf_remote_dir(), "%C")
+            control_master_args = [
+                "ssh",
+                "-M",
+                "-N",
+                "-p %s" % self.ssh_port,
+                "-oControlPath=%s" % self._control_path,
+            ]
+            control_master_args.extend(aramid.DEFAULT_SSH_ARGS)
+            control_master_args.extend(self._key_args())
+            control_master_args.append("%s@%s" % (self.ssh_user, self.ssh_host))
 
-        log.debug(
-            "Attempting to open SSH Control Master process with command: %s"
-            % " ".join(control_master_args)
-        )
-        self._ssh_control_master = subprocess.Popen(
-            control_master_args, stderr=subprocess.DEVNULL  # stdout=subprocess.DEVNULL,
-        )
+            log.debug(
+                "Attempting to open SSH Control Master process with command: %s"
+                % " ".join(control_master_args)
+            )
+            self._ssh_control_master = subprocess.Popen(
+                control_master_args,
+                stderr=subprocess.DEVNULL,  # stdout=subprocess.DEVNULL,
+            )
 
         self.needs_sudo = self.run("echo $UID", hide=True).stdout.strip() != "0"
         self.switch_user_needs_password = self.switch_user.needs_password_on(self)

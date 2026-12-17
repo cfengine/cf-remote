@@ -1,13 +1,16 @@
 import urllib.error
 
+import pytest
+
 import cf_remote.packages
 from cf_remote.packages import (
     BUILDCACHE_URLS,
     BuildcacheRelease,
     Release,
+    is_buildcache_version,
     is_pipeline_name,
 )
-from cf_remote.utils import read_json
+from cf_remote.utils import CFRExitError, read_json
 
 
 def test_release():
@@ -129,3 +132,92 @@ def test_buildcache_release(monkeypatch):
     missing = BuildcacheRelease("jenkins-pr-pipeline-1")
     assert not missing.exists()
     assert missing.find(["hub"]) == []
+
+
+def test_is_buildcache_version():
+    assert is_buildcache_version("15269")
+    assert is_buildcache_version("jenkins-pr-pipeline-15269")
+    assert not is_buildcache_version("3.27.0")
+    assert not is_buildcache_version("3.27")
+    assert not is_buildcache_version("master")
+    assert not is_buildcache_version("")
+    assert not is_buildcache_version(None)
+    assert not is_buildcache_version(True)
+
+
+def fake_pages(monkeypatch, pages):
+    def fake_fetch(url):
+        if url not in pages:
+            raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
+        return pages[url]
+
+    monkeypatch.setattr(cf_remote.packages, "_fetch_text", fake_fetch)
+
+
+def test_buildcache_release_build_number(monkeypatch):
+    first, second = BUILDCACHE_URLS
+    pages = {
+        first: '<a href="/packages/">Parent</a>'
+        '<a href="jenkins-pr-pipeline-15269/">x</a>'
+        '<a href="jenkins-community-nightly-master-485/">x</a>',
+        second: '<a href="/packages/">Parent</a>'
+        '<a href="jenkins-pr-pipeline-15269/">x</a>'
+        '<a href="jenkins-pr-pipeline-15270/">x</a>'
+        '<a href="jenkins-community-nightly-3.24.x-485/">x</a>',
+        first + "jenkins-pr-pipeline-15269/": '<a href="tarballs/">x</a>',
+        first + "jenkins-pr-pipeline-15269/tarballs/": "",
+        second + "jenkins-pr-pipeline-15269/": '<a href="tarballs/">x</a>',
+        second + "jenkins-pr-pipeline-15269/tarballs/": "",
+        second + "jenkins-pr-pipeline-15270/": '<a href="tarballs/">x</a>',
+        second + "jenkins-pr-pipeline-15270/tarballs/": "",
+    }
+    fake_pages(monkeypatch, pages)
+
+    # In both directories, the first one is used
+    release = BuildcacheRelease("15269")
+    assert release.exists()
+    assert release.version == "jenkins-pr-pipeline-15269"
+    assert release.url == first + "jenkins-pr-pipeline-15269/"
+
+    # Only in the second directory
+    release = BuildcacheRelease("15270")
+    assert release.exists()
+    assert release.url == second + "jenkins-pr-pipeline-15270/"
+
+    # Has to match the whole number
+    assert not BuildcacheRelease("5269").exists()
+
+    # Different jobs with the same number
+    with pytest.raises(CFRExitError) as e:
+        BuildcacheRelease("485").exists()
+    assert "jenkins-community-nightly-master-485" in str(e.value)
+    assert "jenkins-community-nightly-3.24.x-485" in str(e.value)
+
+
+@pytest.mark.parametrize("version", ["jenkins-pr-pipeline-542", "542"])
+@pytest.mark.parametrize("empty", ["", '<a href="vagrant/">x</a>'])
+def test_buildcache_release_skips_empty(monkeypatch, version, empty):
+    name = "jenkins-pr-pipeline-542/"
+    first, second = BUILDCACHE_URLS
+    listing = '<a href="{}">x</a>'.format(name)
+    package = "cfengine-masterfiles-3.30.0a-1.pkg.tar.gz"
+    pages = {
+        first: listing,
+        second: listing,
+        first + name: empty,
+        second + name: '<a href="tarballs/">x</a>',
+        second + name + "tarballs/sha256sums.txt": "a" * 64 + "  " + package + "\n",
+    }
+    fake_pages(monkeypatch, pages)
+
+    release = BuildcacheRelease(version)
+    assert release.exists()
+    assert release.url == second + name
+    assert [a.filename for a in release.artifacts] == [package]
+
+    # Empty everywhere, the pipeline exists but has no packages
+    pages[second + name] = empty
+    release = BuildcacheRelease(version)
+    assert release.exists()
+    assert release.url == first + name
+    assert release.artifacts == []

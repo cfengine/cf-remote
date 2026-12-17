@@ -33,7 +33,7 @@ from cf_remote.packages import (
     Artifact,
     BuildcacheRelease,
     filter_artifacts,
-    is_pipeline_name,
+    is_buildcache_version,
 )
 
 import cf_remote.demo as demo_lib
@@ -479,7 +479,7 @@ def _package_from_releases(
     tags, extension, version, edition, remote_download, insecure
 ):
     log.debug("Looking for a package from releases based on host tags: {}".format(tags))
-    if is_pipeline_name(version):
+    if is_buildcache_version(version):
         release = BuildcacheRelease(version)
         if not release.exists():
             release = None

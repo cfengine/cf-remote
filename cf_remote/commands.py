@@ -15,7 +15,7 @@ from cf_remote.remote import (
     deploy_masterfiles,
 )
 import cf_remote.demo as demo_lib
-from cf_remote.packages import Releases, BuildcacheRelease, is_pipeline_name
+from cf_remote.packages import Releases, BuildcacheRelease, is_buildcache_version
 from cf_remote.web import download_package
 from cf_remote.paths import (
     cf_remote_dir,
@@ -349,7 +349,7 @@ def _iterate_over_packages(
     allow_expired=False,
 ):
     assert edition in ["enterprise", "community", None]
-    if is_pipeline_name(version):
+    if is_buildcache_version(version):
         release = BuildcacheRelease(version)
         if not release.exists():
             raise CFRExitError(

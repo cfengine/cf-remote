@@ -6,7 +6,7 @@ from os.path import basename, splitext, expanduser, abspath
 from typing import Union
 
 from cf_remote.web import get_json, urlopen_retry
-from cf_remote.utils import is_in_past, canonify
+from cf_remote.utils import CFRExitError, is_in_past, canonify
 from cf_remote import log
 
 
@@ -274,6 +274,9 @@ BUILDCACHE_URLS = [
 # jenkins-master-nightly-pipeline-541 or jenkins-community-nightly-3.24.x-474
 PIPELINE_RE = re.compile(r"^jenkins-[A-Za-z0-9._-]+-[0-9]+$")
 
+# Just the build number of a pipeline, e.g. 15269
+BUILD_NUMBER_RE = re.compile(r"^[0-9]+$")
+
 # Subdirectories of a pipeline, e.g. PACKAGES_HUB_x86_64_linux_debian_12
 PACKAGES_DIR_RE = re.compile(
     r"^PACKAGES_(?P<hub>HUB_)?(?P<arch>x86_64|arm_64|[A-Za-z0-9]+)_(?P<platform>.+)$"
@@ -289,6 +292,15 @@ def is_pipeline_name(version) -> bool:
     return type(version) is str and PIPELINE_RE.match(version) is not None
 
 
+def is_build_number(version) -> bool:
+    return type(version) is str and BUILD_NUMBER_RE.match(version) is not None
+
+
+def is_buildcache_version(version) -> bool:
+    """Whether version refers to a pipeline on buildcache, and not a release"""
+    return is_pipeline_name(version) or is_build_number(version)
+
+
 def _fetch_text(url):
     with urlopen_retry(url) as r:
         return r.read().decode("utf-8")
@@ -300,6 +312,12 @@ def _list_directory(url):
     dirs = [h.rstrip("/") for h in hrefs if h.endswith("/")]
     files = [h for h in hrefs if not h.endswith("/")]
     return dirs, files
+
+
+def _list_package_directories(url):
+    """Return the subdirectories of a pipeline which can have packages in them"""
+    directories, _ = _list_directory(url)
+    return sorted(d for d in directories if d != "vagrant")
 
 
 def _tags_from_directory(directory):
@@ -338,10 +356,13 @@ class BuildcacheRelease:
     """Packages built by a Jenkins pipeline, found on buildcache.cfengine.com
 
     Has the same interface as Release, so it can be used in its place.
+
+    The pipeline is either a full name (jenkins-pr-pipeline-15269) or only the
+    build number (15269), which is replaced by the full name once it is found.
     """
 
     def __init__(self, pipeline, url=None):
-        assert is_pipeline_name(pipeline)
+        assert is_buildcache_version(pipeline)
         self.version = pipeline
         self.url = url
         self.lts = None
@@ -349,11 +370,41 @@ class BuildcacheRelease:
         self.artifacts = []
         self.extended_data = None
 
+    def _find_name(self):
+        """Search all of BUILDCACHE_URLS for a pipeline with our build number
+
+        Different jobs can have the same build number, so this raises an error
+        if it is ambiguous. The same pipeline being in more than one place is
+        fine, _find_url() decides which one to use.
+        """
+        names = set()
+        for base in BUILDCACHE_URLS:
+            directories, _ = _list_directory(base)
+            for name in directories:
+                if is_pipeline_name(name) and name.endswith("-" + self.version):
+                    names.add(name)
+        if len(names) > 1:
+            raise CFRExitError(
+                "Build number {} matches multiple Jenkins pipelines, specify one of: {}".format(
+                    self.version, ", ".join(sorted(names))
+                )
+            )
+        return names.pop() if names else None
+
     def _find_url(self):
+        if is_build_number(self.version):
+            name = self._find_name()
+            if name is None:
+                return None
+            self.version = name
+
+        # Old pipelines have their packages removed, but not necessarily from
+        # all locations at once. Only use an empty one if there is nothing else.
+        empty_url = None
         for base in BUILDCACHE_URLS:
             url = base + self.version + "/"
             try:
-                _fetch_text(url)
+                directories = _list_package_directories(url)
             except urllib.error.HTTPError as e:
                 if e.code == 404:
                     log.debug(
@@ -361,8 +412,12 @@ class BuildcacheRelease:
                     )
                     continue
                 raise
-            return url
-        return None
+            if directories:
+                return url
+            log.debug("Pipeline '{}' is empty in '{}'".format(self.version, base))
+            if empty_url is None:
+                empty_url = url
+        return empty_url
 
     def _artifacts_in(self, directory):
         if self.url is None:
@@ -408,8 +463,7 @@ class BuildcacheRelease:
             self.extended_data = {}
             self.artifacts = []
             return
-        directories, _ = _list_directory(self.url)
-        directories = sorted(d for d in directories if d != "vagrant")
+        directories = _list_package_directories(self.url)
         with ThreadPoolExecutor(max_workers=8) as executor:
             results = executor.map(self._artifacts_in, directories)
         self.artifacts = [a for artifacts in results for a in artifacts]

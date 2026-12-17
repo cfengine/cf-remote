@@ -369,7 +369,8 @@ class BuildcacheRelease:
             self.url = self._find_url()
         if self.url is None:
             return []
-        url = self.url + urllib.parse.quote(directory) + "/"
+        # Python < 3.7 escapes "~" incorrectly according to RFC 2396 so allow for that
+        url = self.url + urllib.parse.quote(directory, safe="/~") + "/"
         checksums = {}
         try:
             for line in _fetch_text(url + "sha256sums.txt").splitlines():
@@ -388,7 +389,8 @@ class BuildcacheRelease:
             if not PACKAGE_FILE_RE.search(filename):
                 continue
             data = {
-                "URL": url + urllib.parse.quote(filename),
+                # Python < 3.7 escapes "~" incorrectly according to RFC 2396 so allow for that
+                "URL": url + urllib.parse.quote(filename, safe="/~"),
                 "Title": directory,
                 "Arch": None,
                 "SHA256": checksums.get(filename),

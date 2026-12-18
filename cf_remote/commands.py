@@ -15,7 +15,7 @@ from cf_remote.remote import (
     deploy_masterfiles,
 )
 import cf_remote.demo as demo_lib
-from cf_remote.packages import Releases
+from cf_remote.packages import Releases, BuildcacheRelease, is_buildcache_version
 from cf_remote.web import download_package
 from cf_remote.paths import (
     cf_remote_dir,
@@ -349,6 +349,16 @@ def _iterate_over_packages(
     allow_expired=False,
 ):
     assert edition in ["enterprise", "community", None]
+    if is_buildcache_version(version):
+        release = BuildcacheRelease(version)
+        if not release.exists():
+            raise CFRExitError(
+                "Could not find Jenkins pipeline '%s' on buildcache" % version
+            )
+        print("Using {}:".format(release))
+        return _list_or_download_artifacts(
+            release.find(tags), download, output_dir, insecure
+        )
     releases = Releases(edition)
     if not version:
         version = releases.default.version
@@ -386,7 +396,19 @@ def _iterate_over_packages(
             )
         )
     log.debug("Looking for a release based on host tags: {}".format(tags))
-    artifacts = release.find(tags)
+    result = _list_or_download_artifacts(
+        release.find(tags), download, output_dir, insecure
+    )
+    if using_expired_version:
+        log.warning(
+            "You are using an expired CFEngine version {} which is no longer supported and may contain known vulnerabilities. Proceed at your own risk.".format(
+                version
+            )
+        )
+    return result
+
+
+def _list_or_download_artifacts(artifacts, download, output_dir, insecure):
     if len(artifacts) == 0:
         print("No suitable packages found")
     else:
@@ -412,17 +434,17 @@ def _iterate_over_packages(
 
                     filename = os.path.basename(artifact.url)
                     output_path = os.path.join(output_dir, filename)
-                    assert artifact.checksum
                     copy_file(package_path, output_path)
-                    print("Copied to '{}' (Checksum OK).".format(output_path))
+                    if artifact.checksum:
+                        print("Copied to '{}' (Checksum OK).".format(output_path))
+                    else:
+                        print(
+                            "Copied to '{}' (no checksum available).".format(
+                                output_path
+                            )
+                        )
             else:
                 print(artifact.url)
-    if using_expired_version:
-        log.warning(
-            "You are using an expired CFEngine version {} which is no longer supported and may contain known vulnerabilities. Proceed at your own risk.".format(
-                version
-            )
-        )
     return 0
 
 

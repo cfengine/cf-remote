@@ -28,7 +28,13 @@ from cf_remote.ssh import (
 )
 from cf_remote import log
 from cf_remote.web import download_package
-from cf_remote.packages import Releases, Artifact, filter_artifacts
+from cf_remote.packages import (
+    Releases,
+    Artifact,
+    BuildcacheRelease,
+    filter_artifacts,
+    is_buildcache_version,
+)
 
 import cf_remote.demo as demo_lib
 
@@ -473,10 +479,15 @@ def _package_from_releases(
     tags, extension, version, edition, remote_download, insecure
 ):
     log.debug("Looking for a package from releases based on host tags: {}".format(tags))
-    releases = Releases(edition)
-    release = releases.default
-    if version:
-        release = releases.pick_version(version)
+    if is_buildcache_version(version):
+        release = BuildcacheRelease(version)
+        if not release.exists():
+            release = None
+    else:
+        releases = Releases(edition)
+        release = releases.default
+        if version:
+            release = releases.pick_version(version)
     if release is None:
         print("Could not find a release for version {}".format(version))
         return None, None

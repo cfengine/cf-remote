@@ -1,9 +1,12 @@
 import re
+import urllib.error
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from os.path import basename, splitext, expanduser, abspath
 from typing import Union
 
-from cf_remote.web import get_json
-from cf_remote.utils import is_in_past, canonify
+from cf_remote.web import get_json, urlopen_retry
+from cf_remote.utils import CFRExitError, is_in_past, canonify
 from cf_remote import log
 
 
@@ -260,3 +263,221 @@ class Releases:
 
     def __str__(self):
         return ", ".join(str(x.version) for x in self.releases)
+
+
+BUILDCACHE_URLS = [
+    "https://buildcache.cfengine.com/packages/build-in-container/",
+    "https://buildcache.cfengine.com/packages/testing-pr/",
+]
+
+# Jenkins pipeline names look like jenkins-pr-pipeline-15269,
+# jenkins-master-nightly-pipeline-541 or jenkins-community-nightly-3.24.x-474
+PIPELINE_RE = re.compile(r"^jenkins-[A-Za-z0-9._-]+-[0-9]+$")
+
+# Just the build number of a pipeline, e.g. 15269
+BUILD_NUMBER_RE = re.compile(r"^[0-9]+$")
+
+# Subdirectories of a pipeline, e.g. PACKAGES_HUB_x86_64_linux_debian_12
+PACKAGES_DIR_RE = re.compile(
+    r"^PACKAGES_(?P<hub>HUB_)?(?P<arch>x86_64|arm_64|[A-Za-z0-9]+)_(?P<platform>.+)$"
+)
+
+HREF_RE = re.compile(r'href="([^"?/][^"]*)"')
+
+# Files in a pipeline which are packages (skips core-commitID, sha256sums.txt)
+PACKAGE_FILE_RE = re.compile(r"\.(deb|rpm|msi|gz|pkg|bff|depot|p5p|dmg|zip)$")
+
+
+def is_pipeline_name(version) -> bool:
+    return type(version) is str and PIPELINE_RE.match(version) is not None
+
+
+def is_build_number(version) -> bool:
+    return type(version) is str and BUILD_NUMBER_RE.match(version) is not None
+
+
+def is_buildcache_version(version) -> bool:
+    """Whether version refers to a pipeline on buildcache, and not a release"""
+    return is_pipeline_name(version) or is_build_number(version)
+
+
+def _fetch_text(url):
+    with urlopen_retry(url) as r:
+        return r.read().decode("utf-8")
+
+
+def _list_directory(url):
+    """Return (subdirectories, files) of an Apache-style directory index"""
+    hrefs = [urllib.parse.unquote(h) for h in HREF_RE.findall(_fetch_text(url))]
+    dirs = [h.rstrip("/") for h in hrefs if h.endswith("/")]
+    files = [h for h in hrefs if not h.endswith("/")]
+    return dirs, files
+
+
+def _list_package_directories(url):
+    """Return the subdirectories of a pipeline which can have packages in them"""
+    directories, _ = _list_directory(url)
+    return sorted(d for d in directories if d != "vagrant")
+
+
+def _tags_from_directory(directory):
+    """Tags implied by the buildcache directory a package was found in"""
+    if directory == "tarballs":
+        return ["tarballs"]
+    match = PACKAGES_DIR_RE.match(directory)
+    if not match:
+        return [directory]
+    tags = []
+    if match.group("hub"):
+        tags.append("hub")
+    arch = match.group("arch")
+    if arch == "x86_64":
+        tags += ["x86_64", "amd64", "64"]
+    elif arch == "arm_64":
+        tags += ["arm64", "aarch64", "64"]
+    else:
+        tags.append(arch)
+    platform = match.group("platform")
+    if platform == "mingw":
+        tags.append("windows")
+        return tags
+    parts = platform.split("_")  # e.g. linux_debian_12
+    if len(parts) == 3 and parts[0] == "linux":
+        distro, major = parts[1], parts[2]
+        tags += [distro + major, distro]
+        if distro == "redhat":
+            tags += ["el" + major, "rhel" + major, "rhel"]
+    else:
+        tags += parts
+    return tags
+
+
+class BuildcacheRelease:
+    """Packages built by a Jenkins pipeline, found on buildcache.cfengine.com
+
+    Has the same interface as Release, so it can be used in its place.
+
+    The pipeline is either a full name (jenkins-pr-pipeline-15269) or only the
+    build number (15269), which is replaced by the full name once it is found.
+    """
+
+    def __init__(self, pipeline, url=None):
+        assert is_buildcache_version(pipeline)
+        self.version = pipeline
+        self.url = url
+        self.lts = None
+        self.default = False
+        self.artifacts = []
+        self.extended_data = None
+
+    def _find_name(self):
+        """Search all of BUILDCACHE_URLS for a pipeline with our build number
+
+        Different jobs can have the same build number, so this raises an error
+        if it is ambiguous. The same pipeline being in more than one place is
+        fine, _find_url() decides which one to use.
+        """
+        names = set()
+        for base in BUILDCACHE_URLS:
+            directories, _ = _list_directory(base)
+            for name in directories:
+                if is_pipeline_name(name) and name.endswith("-" + self.version):
+                    names.add(name)
+        if len(names) > 1:
+            raise CFRExitError(
+                "Build number {} matches multiple Jenkins pipelines, specify one of: {}".format(
+                    self.version, ", ".join(sorted(names))
+                )
+            )
+        return names.pop() if names else None
+
+    def _find_url(self):
+        if is_build_number(self.version):
+            name = self._find_name()
+            if name is None:
+                return None
+            self.version = name
+
+        # Old pipelines have their packages removed, but not necessarily from
+        # all locations at once. Only use an empty one if there is nothing else.
+        empty_url = None
+        for base in BUILDCACHE_URLS:
+            url = base + self.version + "/"
+            try:
+                directories = _list_package_directories(url)
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    log.debug(
+                        "Pipeline '{}' not found in '{}'".format(self.version, base)
+                    )
+                    continue
+                raise
+            if directories:
+                return url
+            log.debug("Pipeline '{}' is empty in '{}'".format(self.version, base))
+            if empty_url is None:
+                empty_url = url
+        return empty_url
+
+    def _artifacts_in(self, directory):
+        if self.url is None:
+            self.url = self._find_url()
+        if self.url is None:
+            return []
+        # Python < 3.7 escapes "~" incorrectly according to RFC 2396 so allow for that
+        url = self.url + urllib.parse.quote(directory, safe="/~") + "/"
+        checksums = {}
+        try:
+            for line in _fetch_text(url + "sha256sums.txt").splitlines():
+                parts = line.split()
+                if len(parts) == 2:
+                    checksums[parts[1].lstrip("*")] = parts[0]
+            filenames = list(checksums)
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+            log.debug("No sha256sums.txt in '{}', listing directory".format(url))
+            _, filenames = _list_directory(url)
+
+        artifacts = []
+        for filename in sorted(filenames):
+            if not PACKAGE_FILE_RE.search(filename):
+                continue
+            data = {
+                # Python < 3.7 escapes "~" incorrectly according to RFC 2396 so allow for that
+                "URL": url + urllib.parse.quote(filename, safe="/~"),
+                "Title": directory,
+                "Arch": None,
+                "SHA256": checksums.get(filename),
+            }
+            artifact = Artifact(data)
+            for tag in _tags_from_directory(directory):
+                artifact.add_tag(tag)
+            artifacts.append(artifact)
+        return artifacts
+
+    def init_download(self):
+        if self.url is None:
+            self.url = self._find_url()
+        if self.url is None:
+            self.extended_data = {}
+            self.artifacts = []
+            return
+        directories = _list_package_directories(self.url)
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            results = executor.map(self._artifacts_in, directories)
+        self.artifacts = [a for artifacts in results for a in artifacts]
+        self.extended_data = {"directories": directories}
+
+    def exists(self):
+        if self.extended_data is None:
+            self.init_download()
+        return self.url is not None
+
+    def find(self, tags, extension=None):
+        if self.extended_data is None:
+            self.init_download()
+        return filter_artifacts(self.artifacts, tags, extension)
+
+    def __str__(self):
+        return "{} ({})".format(self.version, self.url)

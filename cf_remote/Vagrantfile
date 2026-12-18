@@ -14,6 +14,8 @@ VM_MEMORY = config['memory']
 VM_CPUS = config['cpus']
 VM_PROVISION = File.expand_path(config['provision'], __FILE__)
 VM_NAME = config['name']
+VM_NEXT_IP = config['next_ip'] || "192.168.56.10"
+VM_IP_PREFIX, VM_IP_START = VM_NEXT_IP.match(/\A(.*\.)(\d+)\z/).captures
 SYNC_FOLDER = config['sync_folder']
 DEFAULT_PROVISION_SCRIPT = config['default_provision']
 
@@ -23,7 +25,7 @@ Vagrant.configure("2") do |config|
 
     config.vm.define "#{VM_NAME}-#{i}" do |node|
       node.vm.hostname = "#{VM_NAME}-#{i}"
-      node.vm.network "private_network", ip: "192.168.56.#{9 + i}"
+      node.vm.network "private_network", ip: "#{VM_IP_PREFIX}#{VM_IP_START.to_i + i - 1}"
       node.vm.box = VM_BOX
 
       node.vm.provision "default_provision", type: "shell", path: DEFAULT_PROVISION_SCRIPT

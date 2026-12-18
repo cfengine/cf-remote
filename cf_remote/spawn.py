@@ -34,7 +34,9 @@ from cf_remote.utils import (
 from cf_remote import log
 from cf_remote import cloud_data
 
-VAGRANT_VM_IP_START = "192.168.56.9"
+VAGRANT_VM_IP_PREFIX = "192.168.56."
+VAGRANT_VM_IP_START = 10
+VAGRANT_VM_IP_END = 254
 _NAME_RANDOM_PART_LENGTH = 4
 
 AWSCredentials = namedtuple("AWSCredentials", ["key", "secret", "token"])
@@ -819,24 +821,26 @@ class VagrantVM(VM):
         ).returncode
 
 
-def get_last_vagrant_ip_address():
+def get_next_vagrant_ip_offset():
+    """Return the last octet of the first free address for a new vagrant spawn command
+
+    Each spawn command gets a consecutive range of --count addresses.
+    The next spawn command starts after the highest address used by any vagrant VM in the cloud state.
+    """
     state = read_json(CLOUD_STATE_FPATH)
 
-    if not state:
-        return VAGRANT_VM_IP_START
-
-    ip = VAGRANT_VM_IP_START
-
-    for group in state.values():
+    last = VAGRANT_VM_IP_START - 1
+    for group in (state or {}).values():
         if group["meta"]["provider"] != "vagrant":
             continue
         for host, info in group.items():
             if host == "meta":
                 continue
+            for ip in info["public_ips"]:
+                if ip.startswith(VAGRANT_VM_IP_PREFIX):
+                    last = max(last, int(ip[len(VAGRANT_VM_IP_PREFIX) :]))
 
-            ip = min(ip, info["public_ips"][0])
-
-    return ip
+    return last + 1
 
 
 def spawn_vm_in_vagrant(
@@ -850,6 +854,15 @@ def spawn_vm_in_vagrant(
     provision_script=None,
 ):
     name = canonify(name).replace("_", "-")
+
+    first_ip = get_next_vagrant_ip_offset()
+    if first_ip + count - 1 > VAGRANT_VM_IP_END:
+        raise CFRUserError(
+            "Not enough free addresses in {}0/24 for {} more vagrant VM(s), destroy some first".format(
+                VAGRANT_VM_IP_PREFIX, count
+            )
+        )
+
     vagrantdir = cf_remote_dir(os.path.join("vagrant", name))
     os.makedirs(vagrantdir, exist_ok=True)
 
@@ -875,6 +888,7 @@ def spawn_vm_in_vagrant(
         "cpus": cpus,
         "provision": bootstrap,
         "name": name,
+        "next_ip": VAGRANT_VM_IP_PREFIX + str(first_ip),
         "sync_folder": sync_folder,
         "default_provision": os.path.join(dirname(__file__), "default_provision.sh"),
     }
@@ -921,15 +935,11 @@ def spawn_vm_in_vagrant(
     with open(ssh_config, "w") as f:
         subprocess.run(["vagrant", "ssh-config"], env=vagrant_env, stdout=f)
 
-    # Calculate IP addresses
-    base_ip = get_last_vagrant_ip_address()
-    start, end = base_ip.rsplit(".", maxsplit=1)
-    end = int(end) + 1
-
+    # Same addresses as the Vagrantfile assigns (next_ip + i)
     return [
         VagrantVM(
             "{}-{}".format(name, i + 1),
-            "{}.{}".format(start, end % 255),
+            VAGRANT_VM_IP_PREFIX + str(first_ip + i),
             vagrantdir,
             box,
             role,
